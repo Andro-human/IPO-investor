@@ -125,8 +125,15 @@ def main(argv=None):
     except Exception as e:  # noqa: BLE001 - report crashes to Telegram, then fail the unit
         import traceback
         tb = "".join(traceback.format_exception(e)).strip().splitlines()[-6:]
-        ctx.tg.send(f"IPO bidder: the '{args.cmd}' job crashed at {now_ist().strftime('%d %b %H:%M')}:\n"
-                    f"{type(e).__name__}: {e}\n\n" + "\n".join(tb) + "\n\nCheck manually today if an IPO closes.")
+        advice = {
+            "run": "No bids were placed by this run. If an IPO you want closes today, apply manually before 5 PM.",
+            "remind": "Check your UPI app for unapproved IPO mandates yourself today.",
+            "sell": "If shares of yours list today, check them in the Upstox app and sell manually.",
+            "iplog": "Harmless: only the daily IP log was skipped.",
+        }[args.cmd]
+        retry = "" if args.cmd == "iplog" else " It will retry automatically in 10 minutes (up to twice)."
+        ctx.tg.send(f"IPO bidder: the '{args.cmd}' job failed at {now_ist().strftime('%d %b %H:%M')}:\n"
+                    f"{type(e).__name__}: {str(e)[:200]}\n\n{advice}{retry}")
         raise
 
 

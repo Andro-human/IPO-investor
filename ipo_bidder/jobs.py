@@ -288,6 +288,10 @@ def job_remind(ctx: Context) -> str:
 def job_sell(ctx: Context) -> str:
     sell_cfg = ctx.cfg.get("sell", {})
     today = now_ist().date()
+    # nothing of ours lists in the sell window -> don't even log in to Upstox
+    ours = [a for a in ctx.state.applications().values() if a.get("mode") == "live" and _d(a.get("listing"))]
+    if not any(_d(a["listing"]) <= today <= _d(a["listing"]) + timedelta(days=3) for a in ours):
+        return "nothing of ours lists today"
     orders = [o for o in ctx.upx.ipo_orders() if o.get("status") == "ipo_allotted" or o.get("order_status") == "allotted"]
     if not orders:
         return "no allotments"
