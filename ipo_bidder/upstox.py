@@ -5,6 +5,8 @@ from datetime import datetime, timedelta
 import pyotp
 import requests
 
+from .net import session
+
 from .state import IST, State, now_ist
 
 log = logging.getLogger(__name__)
@@ -14,22 +16,6 @@ HFT = "https://api-hft.upstox.com"
 
 class UpstoxError(Exception):
     pass
-
-
-NET_RETRY_WAITS = (15, 30, 60)  # seconds between attempts on network errors (DNS blips, resets, timeouts)
-
-
-def _send(method: str, url: str, **kw) -> requests.Response:
-    """requests.request with retries on transient network failures only (never on HTTP errors)."""
-    import time
-    for attempt, wait in enumerate((*NET_RETRY_WAITS, None)):
-        try:
-            return requests.request(method, url, timeout=30, **kw)
-        except (requests.ConnectionError, requests.Timeout) as e:
-            if wait is None:
-                raise
-            log.warning("network error calling %s (attempt %d): %s; retrying in %ds", url, attempt + 1, e, wait)
-            time.sleep(wait)
 
 
 class Upstox:
@@ -53,7 +39,7 @@ class Upstox:
         if not (self.api_key and self.totp_secret and self.pin):
             raise UpstoxError("UPSTOX_API_KEY / UPSTOX_TOTP_SECRET / UPSTOX_PIN missing")
         totp = pyotp.TOTP(self.totp_secret.replace(" ", "")).now()
-        r = _send("POST", f"{BASE}/v2/totp-login/authorization/token",
+        r = session.request("POST", f"{BASE}/v2/totp-login/authorization/token", timeout=30,
                   headers={"accept": "application/json", "Content-Type": "application/json",
                            "x-api-key": self.api_key},
                   json={"totp": totp, "pin": str(self.pin)})
@@ -76,16 +62,13 @@ class Upstox:
 
     def _request(self, method: str, url: str, **kw) -> dict:
         """Send a request; if the cached token was revoked (another login happened), log in again once."""
-        # never retry the apply call on network errors: a timeout may still have placed the bid,
-        # and duplicate protection only sees it on the next run
-        places_order = method == "POST" and ("/ipos/orders" in url or "/order/place" in url)
-        send = (lambda m, u, **k: requests.request(m, u, timeout=30, **k)) if places_order else _send
-        r = send(method, url, headers=self._headers(), **kw)
+        # retries live in net.session: DNS/connect failures always (nothing was sent), read failures never for POST
+        r = session.request(method, url, headers=self._headers(), timeout=30, **kw)
         if r.status_code == 401:
             log.warning("Upstox token rejected; logging in again")
             self._token = None
             self.login_totp()
-            r = send(method, url, headers=self._headers(), **kw)
+            r = session.request(method, url, headers=self._headers(), timeout=30, **kw)
         return _check_full(r)
 
     def _get(self, path: str, params=None, base=BASE):

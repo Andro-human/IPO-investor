@@ -4,6 +4,8 @@ from datetime import date, time, timedelta
 
 import requests
 
+from .net import session
+
 from . import gmp as G
 from .planner import bday_add, chance_from_sub, plan, score
 from .state import now_ist
@@ -345,7 +347,7 @@ def job_sell(ctx: Context) -> str:
 def public_ip() -> str | None:
     for url in ("https://api.ipify.org", "https://ifconfig.me/ip", "https://icanhazip.com"):
         try:
-            return requests.get(url, timeout=10).text.strip()
+            return session.get(url, timeout=10).text.strip()
         except requests.RequestException:
             continue
     return None

@@ -3,6 +3,8 @@ import logging
 
 import requests
 
+from .net import redact, session
+
 log = logging.getLogger(__name__)
 API = "https://api.telegram.org/bot{token}/{method}"
 
@@ -23,20 +25,20 @@ class Telegram:
         ok = True
         for chunk in _chunks(text, 3900):
             try:
-                r = requests.post(API.format(token=self.token, method="sendMessage"),
+                r = session.post(API.format(token=self.token, method="sendMessage"),
                                   json={"chat_id": self.chat_id, "text": chunk, "disable_web_page_preview": True},
                                   timeout=20)
                 if r.status_code != 200:
-                    log.error("telegram send failed: %s %s", r.status_code, r.text[:200])
+                    log.error("telegram send failed: %s %s", r.status_code, redact(r.text[:200], self.token))
                     ok = False
             except requests.RequestException as e:
-                log.error("telegram send error: %s", e)
+                log.error("telegram send error: %s", redact(str(e), self.token))
                 ok = False
         return ok
 
     def get_chat_ids(self) -> list:
         """Chat ids of everyone who has messaged the bot (for first-time setup)."""
-        r = requests.get(API.format(token=self.token, method="getUpdates"), timeout=20)
+        r = session.get(API.format(token=self.token, method="getUpdates"), timeout=20)
         r.raise_for_status()
         seen = {}
         for u in r.json().get("result", []):

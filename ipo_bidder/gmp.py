@@ -12,6 +12,8 @@ from datetime import date
 
 import requests
 
+from .net import session
+
 log = logging.getLogger(__name__)
 UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
       "Chrome/130.0 Safari/537.36")
@@ -26,7 +28,7 @@ STOP = {"ipo", "ltd", "limited", "india", "bse", "nse", "sme", "listed", "closed
 
 
 def _get(url: str, **kw) -> str:
-    r = requests.get(url, headers={"User-Agent": UA, "Referer": "https://www.google.com/", **kw.pop("headers", {})},
+    r = session.get(url, headers={"User-Agent": UA, "Referer": "https://www.google.com/", **kw.pop("headers", {})},
                      timeout=30, **kw)
     r.raise_for_status()
     return r.text
@@ -162,7 +164,7 @@ def fetch_ipowatch(ref: date | None = None) -> list:
     import json
     import time as _t
     ref = ref or date.today()
-    r = requests.get(IPOWATCH_LIST, headers={"User-Agent": UA, "Referer": IPOWATCH, "Accept": "application/json"}, timeout=30)
+    r = session.get(IPOWATCH_LIST, headers={"User-Agent": UA, "Referer": IPOWATCH, "Accept": "application/json"}, timeout=30)
     r.raise_for_status()
     result = (r.json().get("result") or [{}])[0]
     data = json.loads(result.get("JsonData") or "{}")
@@ -220,7 +222,7 @@ def fetch_subscription(year: int | None = None) -> dict:
     recs, seen = [], set()
     for page in range(1, 40):
         try:
-            j = requests.get(CHITTORGARH.format(page=page, year=year, fy=fy),
+            j = session.get(CHITTORGARH.format(page=page, year=year, fy=fy),
                              headers={"User-Agent": UA, "Referer": "https://www.chittorgarh.com/"}, timeout=30).json()
         except Exception as e:  # noqa
             log.warning("chittorgarh fetch failed: %s", e)
