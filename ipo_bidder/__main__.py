@@ -105,7 +105,13 @@ def main(argv=None):
                 "run": upstox_keys + ("UPSTOX_UPI",), "notify-test": ("TELEGRAM_BOT_TOKEN",)}
     need = missing_secrets(cfg, required.get(args.cmd, ()))
     if need:
-        sys.exit(f"missing in .env: {', '.join(need)}")
+        msg = f"missing or placeholder in .env: {', '.join(need)}"
+        if args.cmd == "run":  # the bid-day job must never fail silently
+            Telegram(cfg["secrets"]["TELEGRAM_BOT_TOKEN"],
+                     cfg["secrets"].get("TELEGRAM_CHAT_ID") or cfg.get("telegram", {}).get("chat_id", "")).send(
+                f"⚠️ IPO bidder did NOT run: {msg}. Fix ~/ipo-bidder/.env on the box. "
+                "Apply manually today if an IPO you want closes.")
+        sys.exit(msg)
     if args.cmd == "test-auth":
         return cmd_test_auth(cfg, args)
     if args.cmd == "status":

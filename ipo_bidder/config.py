@@ -42,5 +42,17 @@ def load_config(path=None) -> dict:
     return cfg
 
 
+PLACEHOLDERS = {"UPSTOX_UPI": {"yourname@okhdfcbank"}}
+UPI_RE = re.compile(r"^[A-Za-z0-9.\-_]{2,256}@[A-Za-z][A-Za-z0-9]{1,63}$")
+
+
 def missing_secrets(cfg: dict, keys=SECRET_KEYS) -> list:
-    return [k for k in keys if not cfg["secrets"].get(k)]
+    """Keys that are empty, still the .env.example placeholder, or (for UPI) not shaped like a UPI id."""
+    bad = []
+    for k in keys:
+        v = cfg["secrets"].get(k) or ""
+        if not v or v in PLACEHOLDERS.get(k, ()):
+            bad.append(k)
+        elif k == "UPSTOX_UPI" and not UPI_RE.match(v):
+            bad.append(k + " (doesn't look like a UPI id)")
+    return bad
