@@ -76,6 +76,8 @@ def build_universe(ctx: Context, today: date, horizon_days=14) -> list:
                     info["price"], info["lot"], info["price_src"] = float(m["price"]), int(m["lot"]), m["source"]
                     break
         info["amount"] = (info["lot"] or 0) * (info["price"] or 0) * ctx.s.get("lots", 1)
+        # backstop: Upstox has mislabelled upcoming SME issues as regular; a main-board lot costs ~₹15k
+        info["likely_sme"] = (i.get("issue_type") or d.get("issue_type")) == "sme" or info["amount"] > 50000
         if ig is None and iw is None:
             info["gmp"] = {"gmp": None, "gmp_pct": None, "note": "GMP sources unreachable", "values": {}}
         else:
@@ -149,7 +151,9 @@ def job_run(ctx: Context) -> str:
     thr = s["threshold_pct"]
     cands = []
     for x in infos:
-        if x["id"] in applied_ids:
+        if x.get("likely_sme"):
+            x["decision"] = "skipped: SME / lot far above main-board size"
+        elif x["id"] in applied_ids:
             x["decision"] = "already applied"
         elif not x["price"] or not x["lot"]:
             x["decision"] = "price band not announced yet"
@@ -217,7 +221,7 @@ def format_run(ctx, today, now, infos, applied, locked_today) -> str:
     else:
         head += f"Budget {_rs(s['budget'])} · locked {_rs(locked_today)} · free {_rs(s['budget'] - locked_today)}"
     todays = [x for x in infos if x["is_today"]]
-    later = [x for x in infos if not x["is_today"]]
+    later = [x for x in infos if not x["is_today"] and not x.get("likely_sme")]
     lines = [head] + ([getattr(ctx, "warning")] if getattr(ctx, "warning", None) else [])
     if applied:
         lines.append("\nAPPLIED — approve the UPI request by 5:00 PM:" if ctx.live else "\nWOULD APPLY (dry-run):")
