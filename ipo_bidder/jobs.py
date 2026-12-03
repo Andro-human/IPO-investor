@@ -264,8 +264,20 @@ def job_remind(ctx: Context) -> str:
         for o in pending:
             amt = sum(float(b.get("amount") or 0) for b in o.get("bids") or [])
             lines.append(f"• {o.get('symbol') or o.get('id')} — {_rs(amt)} · order {o.get('order_id')}")
-    # allotment news for our applications, once
     notified = ctx.state.read("notified.json", {})
+    # mandate approvals, confirmed once per application
+    approved = []
+    for o in orders:
+        key = f"{o.get('order_id')}:mandate"
+        if o.get("payment_status") == "mandate_accepted" and o.get("status") not in DEAD | {"ipo_allotted"} \
+                and key not in notified:
+            notified[key] = str(today)
+            amt = float(o.get("upi_amount_blocked") or 0) or sum(float(b.get("amount") or 0) for b in o.get("bids") or [])
+            approved.append(f"• ✓ {o.get('symbol') or o.get('id')} — {_rs(amt)} blocked · order {o.get('order_id')}")
+    if approved:
+        lines.append(("\n" if lines else "") + "Mandate approved:")
+        lines.extend(approved)
+    # allotment news for our applications, once
     news = []
     for o in orders:
         key = f"{o.get('order_id')}:{o.get('status')}"
@@ -279,6 +291,7 @@ def job_remind(ctx: Context) -> str:
     if news:
         lines.append("\nAllotment results:" if lines else "Allotment results:")
         lines.extend(news)
+    if approved or news:
         ctx.state.write("notified.json", notified)
     msg = "\n".join(lines)
     if msg:
