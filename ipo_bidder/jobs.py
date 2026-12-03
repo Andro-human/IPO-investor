@@ -100,25 +100,57 @@ def build_universe(ctx: Context, today: date, horizon_days=14) -> list:
     return infos
 
 
+def _ipo_index(ctx: Context) -> dict:
+    """symbol -> IPO list item, for open/closed main-board IPOs (best effort)."""
+    idx = {}
+    for st in ("open", "closed"):
+        for i in _safe(ctx.upx.list_ipos, st, "regular") or []:
+            if i.get("symbol"):
+                idx[i["symbol"].upper()] = i
+    return idx
+
+
+def order_meta(ctx: Context, o: dict, index: dict) -> dict:
+    """Map an Upstox IPO application to its IPO. Upstox's order `id` is NOT the IPO id, so match on our own
+    record of the order number first, then on the stock symbol."""
+    sym = (o.get("symbol") or "").upper()
+    for a in ctx.state.applications().values():
+        if a.get("order_id") and a["order_id"] == o.get("order_id"):
+            return {"id": a["id"], "symbol": (a.get("symbol") or sym).upper(), "isin": a.get("isin"), "name": a.get("name"),
+                    "close": _d(a.get("close")), "refund": _d(a.get("refund")), "listing": _d(a.get("listing"))}
+    ipo = index.get(sym)
+    d = (_safe(ctx.upx.ipo_details, ipo["id"]) or {}) if ipo else {}
+    tl = d.get("timeline") or {}
+    return {"id": ipo["id"] if ipo else None, "symbol": sym, "isin": d.get("isin"), "name": d.get("name") or sym,
+            "close": _d(d.get("bidding_end_date")), "refund": _d(tl.get("refund_initiation_date")),
+            "listing": _d(tl.get("listing_date"))}
+
+
+def _holding_for(holdings: list, meta: dict):
+    return next((h for h in holdings if (h.get("quantity") or 0) > 0 and (
+        (meta.get("isin") and h.get("isin") == meta["isin"]) or
+        (meta.get("symbol") and (h.get("trading_symbol") or h.get("tradingsymbol") or "").upper() == meta["symbol"]))), None)
+
+
 def committed_funds(ctx: Context, today: date, details_cache: dict) -> tuple:
     """Returns (applied_ids, locked) where locked = [(amount, release_date)] from Upstox + dry-run records."""
     orders = ctx.upx.ipo_orders()  # errors propagate: never guess an empty order book
     holdings = None
+    index = _ipo_index(ctx)
     applied_ids, locked = set(), []
     for o in orders:
         st = o.get("status") or ""
         if st in DEAD:
             continue
-        applied_ids.add(o.get("id"))
+        meta = order_meta(ctx, o, index)
+        applied_ids.update(k for k in (meta["id"], "SYM:" + meta["symbol"] if meta["symbol"] else None) if k)
         amt = float(o.get("upi_amount_blocked") or 0) or sum(float(b.get("amount") or 0) for b in o.get("bids") or [])
-        od = details_cache.get(o.get("id")) or _safe(ctx.upx.ipo_details, o["id"]) or {}
-        tl = od.get("timeline") or {}
-        close = _d(od.get("bidding_end_date"))
-        refund = _d(tl.get("refund_initiation_date")) or (bday_add(close, 2) if close else today + timedelta(days=3))
+        close = meta["close"]
+        refund = meta["refund"] or (bday_add(close, 2) if close else today + timedelta(days=3))
         if st == "ipo_allotted" or o.get("order_status") == "allotted":
             if holdings is None:
                 holdings = ctx.upx.holdings()  # errors propagate
-            if not any(h.get("isin") == od.get("isin") and (h.get("quantity") or 0) > 0 for h in holdings):
+            if not _holding_for(holdings, meta):
                 continue  # already sold: proceeds assumed back in the account
             locked.append((amt, date.max))
         else:
@@ -153,7 +185,7 @@ def job_run(ctx: Context) -> str:
     for x in infos:
         if x.get("likely_sme"):
             x["decision"] = "skipped: SME / lot far above main-board size"
-        elif x["id"] in applied_ids:
+        elif x["id"] in applied_ids or (x["symbol"] and "SYM:" + x["symbol"].upper() in applied_ids):
             x["decision"] = "already applied"
         elif not x["price"] or not x["lot"]:
             x["decision"] = "price band not announced yet"
@@ -317,20 +349,21 @@ def job_sell(ctx: Context) -> str:
     holdings = ctx.upx.holdings()
     sold = ctx.state.read("sells.json", {})
     lines = []
+    index = _ipo_index(ctx)
     for o in orders:
         if o.get("order_id") in sold:
             continue
-        d = _safe(ctx.upx.ipo_details, o["id"]) or {}
-        listing = _d((d.get("timeline") or {}).get("listing_date"))
+        meta = order_meta(ctx, o, index)
+        listing = meta["listing"]
         if not listing or not (listing <= today <= listing + timedelta(days=3)):
             continue
-        h = next((h for h in holdings if h.get("isin") == d.get("isin") and (h.get("quantity") or 0) > 0), None)
-        name = d.get("name") or o.get("symbol")
+        h = _holding_for(holdings, meta)
+        name = meta["name"] or o.get("symbol")
         if not h:
             lines.append(f"• {name}: allotted but shares not in holdings yet; will retry.")
             continue
         qty = min(int(h["quantity"]), int(o.get("units_allotted") or h["quantity"]))
-        issue = float(d.get("cut_off_price") or d.get("maximum_price") or 0)
+        issue = float(((o.get("bids") or [{}])[0]).get("price") or 0)  # price we bid = issue price at cut-off
         ltp = float(h.get("last_price") or 0)
         if sell_cfg.get("policy", "always") == "only_if_gain" and issue and ltp < issue:
             lines.append(f"• {name}: trading at ₹{ltp:g} below issue ₹{issue:g}; policy is only_if_gain, holding. Sell manually if you prefer.")
