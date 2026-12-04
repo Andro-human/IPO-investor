@@ -331,6 +331,16 @@ def allotment_news(ctx: Context, orders: list, notified: dict, today: date) -> l
     return news
 
 
+def _window_start(a: dict) -> date:
+    """First day to poll for an allotment: the day after the IPO closes (T+1). Upstox's own allotment date
+    has been later than the real one, so it only serves as a fallback."""
+    close = _d(a.get("close"))
+    if close:
+        return close + timedelta(days=1)
+    allot = _d(a.get("allot"))
+    return allot - timedelta(days=1) if allot else date.max
+
+
 def job_allotment(ctx: Context) -> str:
     """Runs every 30 min. Calls Upstox only while one of our applications is in its allotment window and
     still has no announced result; registrars publish from evening until ~2 AM and brokers lag behind."""
@@ -339,7 +349,7 @@ def job_allotment(ctx: Context) -> str:
     notified = ctx.state.read("notified.json", {})
     waiting = [a for a in ctx.state.applications().values()
                if a.get("mode") == "live" and a.get("order_id") and f"{a['order_id']}:allotment" not in notified
-               and _d(a.get("allot")) and _d(a["allot"]) - timedelta(days=1) <= today <= _d(a["allot"]) + timedelta(days=5)]
+               and _window_start(a) <= today <= (_d(a.get("allot")) or _window_start(a)) + timedelta(days=5)]
     if not waiting:
         return "nothing awaiting allotment"
     news = allotment_news(ctx, ctx.upx.ipo_orders(), notified, today)
