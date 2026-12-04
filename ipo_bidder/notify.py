@@ -18,7 +18,7 @@ class Telegram:
     def enabled(self) -> bool:
         return bool(self.token and self.chat_id)
 
-    def send(self, text: str) -> bool:
+    def send(self, text: str, silent: bool = False) -> bool:
         if not self.enabled:
             log.warning("telegram not configured; message:\n%s", text)
             return False
@@ -26,7 +26,8 @@ class Telegram:
         for chunk in _chunks(text, 3900):
             try:
                 r = session.post(API.format(token=self.token, method="sendMessage"),
-                                  json={"chat_id": self.chat_id, "text": chunk, "disable_web_page_preview": True},
+                                  json={"chat_id": self.chat_id, "text": chunk, "disable_web_page_preview": True,
+                                        "disable_notification": silent},
                                   timeout=20)
                 if r.status_code != 200:
                     log.error("telegram send failed: %s %s", r.status_code, redact(r.text[:200], self.token))

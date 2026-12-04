@@ -313,7 +313,7 @@ def allotment_news(ctx: Context, orders: list, notified: dict, today: date) -> l
         key = f"{o.get('order_id')}:allotment"
         if state is None or key in notified:
             continue
-        notified[key] = str(today)
+        notified[key] = now_ist().isoformat(timespec="minutes")  # when Upstox first showed the result
         sym = o.get("symbol") or o.get("id")
         amt = float(o.get("upi_amount_blocked") or 0) or sum(float(b.get("amount") or 0) for b in o.get("bids") or [])
         if state == "yes":
@@ -332,18 +332,21 @@ def allotment_news(ctx: Context, orders: list, notified: dict, today: date) -> l
 
 
 def job_allotment(ctx: Context) -> str:
-    """Evening check: allotment results only (registrars usually finalise after market hours)."""
-    today = now_ist().date()
-    ours = [a for a in ctx.state.applications().values() if a.get("mode") == "live"]
-    if not any(_d(a.get("allot")) and _d(a["allot"]) - timedelta(days=1) <= today <= _d(a["allot"]) + timedelta(days=5)
-               for a in ours):
-        return "no allotment due for our applications"
+    """Runs every 30 min. Calls Upstox only while one of our applications is in its allotment window and
+    still has no announced result; registrars publish from evening until ~2 AM and brokers lag behind."""
+    now = now_ist()
+    today = now.date()
     notified = ctx.state.read("notified.json", {})
+    waiting = [a for a in ctx.state.applications().values()
+               if a.get("mode") == "live" and a.get("order_id") and f"{a['order_id']}:allotment" not in notified
+               and _d(a.get("allot")) and _d(a["allot"]) - timedelta(days=1) <= today <= _d(a["allot"]) + timedelta(days=5)]
+    if not waiting:
+        return "nothing awaiting allotment"
     news = allotment_news(ctx, ctx.upx.ipo_orders(), notified, today)
     if news:
         ctx.state.write("notified.json", notified)
-        ctx.tg.send("Allotment results:\n" + "\n".join(news))
-    return "\n".join(news) or "no new allotment results"
+        ctx.tg.send("Allotment results:\n" + "\n".join(news), silent=not (7 <= now.hour < 23))
+    return "\n".join(news) or f"no result yet for {', '.join(a.get('symbol') or a['id'] for a in waiting)}"
 
 
 def job_remind(ctx: Context) -> str:

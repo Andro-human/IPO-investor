@@ -1,5 +1,5 @@
 [Unit]
-Description=IPO bidder: evening allotment-result check
+Description=IPO bidder: allotment-result check
 After=network-online.target
 Wants=network-online.target
 # at most 2 retries (10 min apart) per failure, so a bad day doesn't flood Telegram
