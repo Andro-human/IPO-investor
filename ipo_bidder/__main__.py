@@ -6,7 +6,7 @@ from datetime import date
 
 from . import gmp as G
 from .config import load_config, missing_secrets
-from .jobs import Context, job_iplog, job_remind, job_run, job_sell, public_ip
+from .jobs import Context, job_allotment, job_iplog, job_remind, job_run, job_sell, public_ip
 from .notify import Telegram
 from .state import State, now_ist
 from .upstox import Upstox
@@ -81,6 +81,7 @@ def main(argv=None):
     p.add_argument("--dry-run", action="store_true", help="force dry-run")
     sub.add_parser("remind", help="mandate reminders + allotment news (3:30 PM)")
     sub.add_parser("sell", help="listing-day sell job (10:01 AM)")
+    sub.add_parser("allotment", help="evening allotment-result check (8:30 PM)")
     sub.add_parser("iplog", help="log the public IP, alert on change")
     sub.add_parser("ip", help="print the public IP")
     sub.add_parser("status", help="show recorded applications").add_argument("--upstox", action="store_true")
@@ -102,6 +103,7 @@ def main(argv=None):
         return cmd_chat_id(cfg, args)
     upstox_keys = ("UPSTOX_API_KEY", "UPSTOX_TOTP_SECRET", "UPSTOX_PIN")
     required = {"test-auth": upstox_keys, "status": upstox_keys, "remind": upstox_keys, "sell": upstox_keys,
+                "allotment": upstox_keys,
                 "run": upstox_keys + ("UPSTOX_UPI",), "notify-test": ("TELEGRAM_BOT_TOKEN",)}
     need = missing_secrets(cfg, required.get(args.cmd, ()))
     if need:
@@ -125,7 +127,8 @@ def main(argv=None):
     if args.cmd == "notify":
         print("sent" if ctx.tg.send(args.text) else "not sent")
         return
-    job = {"run": job_run, "remind": job_remind, "sell": job_sell, "iplog": job_iplog}[args.cmd]
+    job = {"run": job_run, "remind": job_remind, "sell": job_sell, "iplog": job_iplog,
+           "allotment": job_allotment}[args.cmd]
     try:
         print(job(ctx))
     except Exception as e:  # noqa: BLE001 - report crashes to Telegram, then fail the unit
@@ -136,6 +139,7 @@ def main(argv=None):
             "remind": "Check your UPI app for unapproved IPO mandates yourself today.",
             "sell": "If shares of yours list today, check them in the Upstox app and sell manually.",
             "iplog": "Harmless: only the daily IP log was skipped.",
+            "allotment": "Check allotment in the Upstox app (or the registrar's site) if one was due today.",
         }[args.cmd]
         retry = "" if args.cmd == "iplog" else " It will retry automatically in 10 minutes (up to twice)."
         ctx.tg.send(f"IPO bidder: the '{args.cmd}' job failed at {now_ist().strftime('%d %b %H:%M')}:\n"

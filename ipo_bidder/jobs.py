@@ -290,6 +290,62 @@ def _gmp(x):
 
 
 # ---------------------------------------------------------------- reminders
+def allotment_state(o: dict):
+    """'yes', 'no', 'other:<status>' (an allotment-looking status we don't recognise) or None (not decided yet).
+    Deliberately tolerant: Upstox's documented status names have been wrong before."""
+    st = (o.get("status") or "").lower()
+    ost = (o.get("order_status") or "").lower()
+    units = o.get("units_allotted")
+    if st in ("ipo_not_allotted", "not_allotted") or ost == "not_allotted":
+        return "no"
+    if st in ("ipo_allotted", "allotted") or ost == "allotted" or (isinstance(units, (int, float)) and units > 0):
+        return "yes"
+    if "allot" in st and "await" not in st:
+        return "other:" + st
+    return None
+
+
+def allotment_news(ctx: Context, orders: list, notified: dict, today: date) -> list:
+    """One line per application whose allotment result is new since we last told you."""
+    news, index = [], None
+    for o in orders:
+        state = allotment_state(o)
+        key = f"{o.get('order_id')}:allotment"
+        if state is None or key in notified:
+            continue
+        notified[key] = str(today)
+        sym = o.get("symbol") or o.get("id")
+        amt = float(o.get("upi_amount_blocked") or 0) or sum(float(b.get("amount") or 0) for b in o.get("bids") or [])
+        if state == "yes":
+            if index is None:
+                index = _ipo_index(ctx)
+            meta = order_meta(ctx, o, index)
+            when = meta["listing"].strftime("%a %d %b") if meta["listing"] else "in ~2 working days"
+            how = "I'll sell it automatically" if ctx.cfg.get("sell", {}).get("enabled") else \
+                "I'll remind you that morning to sell it in the Upstox app"
+            news.append(f"🎉 ALLOTTED {sym}: {o.get('units_allotted')} shares ({_rs(amt)}). Lists {when}; {how}.")
+        elif state == "no":
+            news.append(f"• Not allotted {sym}. {_rs(amt)} gets unblocked in your bank, usually within a day.")
+        else:
+            news.append(f"• {sym}: Upstox status changed to '{state[6:]}'. Check the Upstox app for the allotment result.")
+    return news
+
+
+def job_allotment(ctx: Context) -> str:
+    """Evening check: allotment results only (registrars usually finalise after market hours)."""
+    today = now_ist().date()
+    ours = [a for a in ctx.state.applications().values() if a.get("mode") == "live"]
+    if not any(_d(a.get("allot")) and _d(a["allot"]) - timedelta(days=1) <= today <= _d(a["allot"]) + timedelta(days=5)
+               for a in ours):
+        return "no allotment due for our applications"
+    notified = ctx.state.read("notified.json", {})
+    news = allotment_news(ctx, ctx.upx.ipo_orders(), notified, today)
+    if news:
+        ctx.state.write("notified.json", notified)
+        ctx.tg.send("Allotment results:\n" + "\n".join(news))
+    return "\n".join(news) or "no new allotment results"
+
+
 def job_remind(ctx: Context) -> str:
     today = now_ist().date()
     orders = ctx.upx.ipo_orders()  # errors propagate -> crash alert on Telegram
@@ -305,25 +361,15 @@ def job_remind(ctx: Context) -> str:
     approved = []
     for o in orders:
         key = f"{o.get('order_id')}:mandate"
-        if o.get("payment_status") == "mandate_accepted" and o.get("status") not in DEAD | {"ipo_allotted"} \
-                and key not in notified:
+        if o.get("payment_status") == "mandate_accepted" and o.get("status") not in DEAD \
+                and allotment_state(o) is None and key not in notified:
             notified[key] = str(today)
             amt = float(o.get("upi_amount_blocked") or 0) or sum(float(b.get("amount") or 0) for b in o.get("bids") or [])
             approved.append(f"• ✓ {o.get('symbol') or o.get('id')} — {_rs(amt)} blocked · order {o.get('order_id')}")
     if approved:
         lines.append(("\n" if lines else "") + "Mandate approved:")
         lines.extend(approved)
-    # allotment news for our applications, once
-    news = []
-    for o in orders:
-        key = f"{o.get('order_id')}:{o.get('status')}"
-        if o.get("status") in ("ipo_allotted", "ipo_not_allotted") and key not in notified:
-            notified[key] = str(today)
-            if o["status"] == "ipo_allotted":
-                news.append(f"• ALLOTTED {o.get('symbol')}: {o.get('units_allotted')} shares. Listing day sell is "
-                            f"{'automatic' if ctx.cfg.get('sell', {}).get('enabled') else 'manual'}.")
-            else:
-                news.append(f"• Not allotted {o.get('symbol')}; {_rs(float(o.get('upi_amount_blocked') or 0))} will be released.")
+    news = allotment_news(ctx, orders, notified, today)
     if news:
         lines.append("\nAllotment results:" if lines else "Allotment results:")
         lines.extend(news)

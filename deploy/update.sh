@@ -43,12 +43,12 @@ main() {
   local ROOT UNIT_DIR job
   ROOT="$(pwd)"
   UNIT_DIR="$HOME/.config/systemd/user"
-  for job in run remind sell iplog update; do
+  for unit in deploy/ipo-*.timer; do job=$(basename "$unit" .timer); job=${job#ipo-}
     sed "s#__ROOT__#$ROOT#g" "deploy/ipo-$job.service" > "$UNIT_DIR/ipo-$job.service"
     cp "deploy/ipo-$job.timer" "$UNIT_DIR/ipo-$job.timer"
   done
   systemctl --user daemon-reload
-  systemctl --user enable -q ipo-run.timer ipo-remind.timer ipo-sell.timer ipo-iplog.timer ipo-update.timer
+  for unit in deploy/ipo-*.timer; do systemctl --user enable --now -q "$(basename "$unit")"; done
 
   echo "updated ${LOCAL:0:7} -> ${REMOTE:0:7}"
   .venv/bin/python -m ipo_bidder notify "Box updated to $(git log -1 --format='%h: %s') (signature verified) · mode $(grep -E '^mode' config.toml | cut -d'"' -f2)" || true

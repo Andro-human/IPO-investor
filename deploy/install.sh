@@ -33,12 +33,12 @@ mkdir -p state
 UNIT_DIR="$HOME/.config/systemd/user"
 mkdir -p "$UNIT_DIR"
 chmod +x deploy/*.sh
-for job in run remind sell iplog update; do
+for unit in deploy/ipo-*.timer; do job=$(basename "$unit" .timer); job=${job#ipo-}
   sed "s#__ROOT__#$ROOT#g" "deploy/ipo-$job.service" > "$UNIT_DIR/ipo-$job.service"
   cp "deploy/ipo-$job.timer" "$UNIT_DIR/ipo-$job.timer"
 done
 systemctl --user daemon-reload
-for job in run remind sell iplog update; do
+for unit in deploy/ipo-*.timer; do job=$(basename "$unit" .timer); job=${job#ipo-}
   systemctl --user enable --now "ipo-$job.timer"
 done
 # keep user services running when not logged in

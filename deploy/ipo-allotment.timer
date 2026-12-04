@@ -1,0 +1,10 @@
+[Unit]
+Description=Timer: IPO bidder evening allotment-result check
+
+[Timer]
+OnCalendar=*-*-* 20:30 Asia/Kolkata
+Persistent=true
+RandomizedDelaySec=120
+
+[Install]
+WantedBy=timers.target
