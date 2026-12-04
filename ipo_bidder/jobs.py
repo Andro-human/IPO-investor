@@ -342,8 +342,8 @@ def _window_start(a: dict) -> date:
 
 
 def job_allotment(ctx: Context) -> str:
-    """Runs every 30 min. Calls Upstox only while one of our applications is in its allotment window and
-    still has no announced result; registrars publish from evening until ~2 AM and brokers lag behind."""
+    """Runs hourly 9 AM-9 PM. Calls Upstox only while one of our applications is in its allotment window and
+    still has no announced result; registrars publish late at night and Upstox catches up around midday."""
     now = now_ist()
     today = now.date()
     notified = ctx.state.read("notified.json", {})

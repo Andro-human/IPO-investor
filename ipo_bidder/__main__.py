@@ -81,7 +81,7 @@ def main(argv=None):
     p.add_argument("--dry-run", action="store_true", help="force dry-run")
     sub.add_parser("remind", help="mandate reminders + allotment news (3:30 PM)")
     sub.add_parser("sell", help="listing-day sell job (10:01 AM)")
-    sub.add_parser("allotment", help="allotment-result check (every 30 min while a result is pending)")
+    sub.add_parser("allotment", help="allotment-result check (hourly 9 AM-9 PM while a result is pending)")
     sub.add_parser("iplog", help="log the public IP, alert on change")
     sub.add_parser("ip", help="print the public IP")
     sub.add_parser("status", help="show recorded applications").add_argument("--upstox", action="store_true")

@@ -1,8 +1,8 @@
 [Unit]
-Description=Timer: IPO bidder allotment-result check (every 30 min; the job itself only calls Upstox while a result is pending)
+Description=Timer: IPO bidder allotment-result check (hourly 9 AM-9 PM; the job only calls Upstox while a result is pending)
 
 [Timer]
-OnCalendar=*-*-* *:05,35:00 Asia/Kolkata
+OnCalendar=*-*-* 09..21:05:00 Asia/Kolkata
 RandomizedDelaySec=60
 
 [Install]

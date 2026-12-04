@@ -14,7 +14,7 @@ The only manual step in live mode is approving the UPI request on your phone.
 | 15:30 | `remind` | Reminds you of unapproved mandates; reports allotment results. |
 | 10:01 | `sell` | On listing day: market-sells allotted shares (if `[sell] enabled`), else tells you to. |
 | 09:00 | `iplog` | Logs the public IP; alerts if it changed (matters only for auto-sell). |
-| every 30 min | `allotment` | Only while one of our applications awaits its result (registrars publish evening–2 AM, Upstox lags): reports allotted / not allotted once, silently between 11 PM and 7 AM. |
+| hourly 09:05–21:05 | `allotment` | Only while one of our applications awaits its result (Upstox typically updates around midday the day after the registrar publishes): reports allotted / not allotted once. One Upstox call covers all pending applications. |
 
 Decision rules live in `config.toml` (`[strategy]`). Defaults: 12% GMP threshold, score penalty below
 15%, 1 lot, budget ₹1,05,000, lookahead discount 0.85. They came out of the backtest in `backtest/`.
