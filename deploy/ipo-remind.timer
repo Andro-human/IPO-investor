@@ -1,10 +1,9 @@
 [Unit]
-Description=Timer: IPO bidder: mandate reminders + allotment news
+Description=Timer: IPO bidder mandate reminder (every 10 min, 3:15-4:55 PM; the job only calls Upstox while a mandate is unapproved)
 
 [Timer]
-OnCalendar=Mon..Fri 15:30 Asia/Kolkata
-Persistent=true
-RandomizedDelaySec=120
+OnCalendar=Mon..Fri *-*-* 15,16:15/10:00 Asia/Kolkata
+RandomizedDelaySec=15
 
 [Install]
 WantedBy=timers.target

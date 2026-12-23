@@ -1,8 +1,8 @@
 # IPO auto-bidder
 
-Applies to Indian main-board IPOs through the Upstox API when the grey-market premium (GMP) on the
-closing day clears a threshold, ranks candidates by expected value, respects a fixed budget, and
-tells you on Telegram when to approve the UPI mandate. Optionally sells the allotment on listing day.
+Applies to Indian main-board IPOs through the Upstox API when institutional (QIB) demand on the closing day
+clears a bar, respects a fixed budget, and tells you on Telegram (plus a phone ring) when to approve the UPI
+mandate. Optionally sells the allotment on listing day.
 
 The only manual step in live mode is approving the UPI request on your phone.
 
@@ -10,14 +10,27 @@ The only manual step in live mode is approving the UPI request on your phone.
 
 | Time (IST) | Job | What it does |
 |---|---|---|
-| 12:30 | `run` | Lists open/upcoming main-board IPOs from Upstox, fetches GMP (investorgain + ipowatch, takes the lower) and retail subscription (chittorgarh / ipowatch), scores `GMP% × allotment chance`, plans against the budget (including IPOs closing in the next days), applies 1 lot at cut-off for today's picks, Telegrams you. |
-| 15:30 | `remind` | Reminds you of unapproved mandates; reports allotment results. |
-| 10:01 | `sell` | On listing day: market-sells allotted shares (if `[sell] enabled`), else tells you to. |
-| 09:00 | `iplog` | Logs the public IP; alerts if it changed (matters only for auto-sell). |
+| 15:05 | `run` | First pass. Lists main-board IPOs from Upstox and reads their subscription figures (NSE, with chittorgarh as backup). For IPOs closing today whose QIB subscription is already at or above `qib_threshold`, applies 1 lot at cut-off, within the budget. Telegrams the summary and rings you if it applied. |
+| 16:05 | `run --recheck` | Final pass, after institutional bidding has ended at 4 PM: applies to IPOs that crossed the bar in the last hour. Only reports if an IPO closing today was still undecided; stays silent unless it applied something or needs you. |
+| every 10 min, 15:15–16:55 | `remind` | While one of today's applications still shows an unapproved mandate: Telegram reminder plus a phone ring. Confirms the approval once, then goes quiet. Calls Upstox only while something is waiting. |
 | hourly 09:05–21:05 | `allotment` | Only while one of our applications awaits its result (Upstox typically updates around midday the day after the registrar publishes): reports allotted / not allotted once. One Upstox call covers all pending applications. |
+| 10:01 | `sell` | On listing day: market-sells allotted shares (if `[sell] enabled`), else tells you to. |
+| closing days, 10:05–19:45 | `snapshot` | Logs each closing IPO's subscription figures through the day to `state/sub_history.jsonl` (hourly in the morning, every 15 min from 1 PM, final at 7:45 PM). No Upstox, no Telegram. This is the data the bar gets tuned on. |
+| 09:00 | `iplog` | Logs the public IP; alerts if it changed (matters only for auto-sell). |
 
-Decision rules live in `config.toml` (`[strategy]`). Defaults: 12% GMP threshold, score penalty below
-15%, 1 lot, budget ₹1,05,000, lookahead discount 0.85. They came out of the backtest in `backtest/`.
+Decision rules live in `config.toml` (`[strategy]`): QIB bar 30x, 1 lot, budget ₹1,05,000. When the budget can't
+cover every qualifying IPO, they are ranked by expected listing gain (from the QIB multiple) × allotment
+chance (1 / retail subscription).
+
+### Why subscription and not grey-market premium
+
+Until December 2026 the rule was "GMP ≥ 12% on the closing day". SEBI's advisories of 23 Nov and 16 Dec 2026
+asked regulated entities to stop publishing GMP, and the sites this used dropped the figures. Subscription is
+exchange data and isn't affected. On the backtest set (`backtest/`, 267 main-board IPOs, 2024–2026) final QIB
+subscription ≥ 30x picked 152 IPOs with 90% listing above issue price, against 143 and 86% for GMP ≥ 12%.
+
+Caveat: the backtest uses final figures and the job sees the 3 PM and 4 PM ones, so the bar is strict for now
+and `snapshot` is collecting intraday history to tune it.
 
 ## Setup
 
@@ -27,12 +40,16 @@ Decision rules live in `config.toml` (`[strategy]`). Defaults: 12% GMP threshold
 3. Telegram bot via @BotFather; send it one message.
 4. `cp .env.example .env` and fill it in.
 5. `python3 -m venv .venv && .venv/bin/pip install -r requirements.txt`
-6. `.venv/bin/python -m ipo_bidder chat-id` → put the id in `config.toml` `[telegram] chat_id`.
+6. `.venv/bin/python -m ipo_bidder chat-id` → put the id in `.env` (`TELEGRAM_CHAT_ID`).
 7. `.venv/bin/python -m ipo_bidder test-auth` (TOTP login + profile) and `notify-test`.
-8. `.venv/bin/python -m ipo_bidder run` → a dry-run decision message. Nothing is placed until
+8. Phone ring (optional): in Telegram send `/start` to @CallMeBot_txtbot, allow calls under Settings → Privacy
+   and Security → Calls, put your `@username` in `.env` as `CALLMEBOT_USER`, then `python -m ipo_bidder ring-test`.
+   CallMeBot is a free third-party service: calls ring for up to 30 seconds and can be delayed, so the Telegram
+   message always goes out as well.
+9. `.venv/bin/python -m ipo_bidder run --dry-run` → a decision message. Nothing is placed unless
    `[general] mode = "live"`.
 
-On the Linux box: `./deploy/install.sh` installs systemd user timers for the four jobs plus a self-update timer.
+On the Linux box: `./deploy/install.sh` installs systemd user timers for every job plus a self-update timer.
 
 ## Updating the box
 
@@ -57,28 +74,29 @@ Dependencies install only from `requirements.lock` with `--require-hashes`; rege
 ## Commands
 
 ```
-python -m ipo_bidder gmp              # scraped GMP / subscription tables, no Upstox needed
+python -m ipo_bidder subs             # live subscription figures from NSE and chittorgarh, no Upstox needed
 python -m ipo_bidder test-auth        # Upstox TOTP login + profile
-python -m ipo_bidder run [--dry-run|--live]
-python -m ipo_bidder remind | sell | iplog | ip
+python -m ipo_bidder run [--dry-run|--live] [--recheck]
+python -m ipo_bidder remind | allotment | sell | snapshot | iplog | ip
 python -m ipo_bidder status [--upstox]
-python -m ipo_bidder notify-test | chat-id
+python -m ipo_bidder notify-test | ring-test | chat-id
 ```
 
 ## Safety rails
 
-- Dry-run by default; live needs `mode = "live"` in config (or `run --live`).
+- Live needs `mode = "live"` in config (or `run --live`); `run --dry-run` decides and reports without placing.
 - Never bids after `apply_deadline` (16:30 IST); UPI mandates must be approved by 17:00.
 - Duplicate protection comes from Upstox's own order list, not a local file. Don't apply manually on
   another broker for the same IPO (one application per PAN).
-- GMP: if the two sites disagree by more than `gmp_disagreement_pct` points, or none has a quote, the
-  IPO is skipped and you're told.
+- Subscription figures only ever grow, so of the two sources the higher one is used. If neither has a QIB
+  figure for an IPO closing today, it is not applied and you're told to check it yourself.
+- If Upstox's order book can't be read, nothing is applied that day (funds and duplicates can't be checked).
 - Sell job only ever touches ISINs of IPOs applied for through Upstox, and only within 3 days of listing.
-- Secrets stay in `.env`; state (token, applications, GMP history, logs) in `state/`.
+- Secrets stay in `.env`; state (token, applications, subscription history, logs) in `state/`.
 
 ## Files
 
-- `ipo_bidder/` — `upstox.py` (API client), `gmp.py` (market data), `planner.py` (scoring + plan),
-  `jobs.py` (the four jobs), `notify.py` (Telegram), `state.py`, `config.py`, `__main__.py` (CLI).
-- `deploy/` — systemd units + `install.sh`.
-- `backtest/` — data collection and simulation used to choose the parameters (2024–2026, 272 IPOs).
+- `ipo_bidder/` — `upstox.py` (API client), `subs.py` (subscription data), `planner.py` (scoring + budget plan),
+  `jobs.py` (the jobs), `notify.py` (Telegram + phone ring), `state.py`, `config.py`, `__main__.py` (CLI).
+- `deploy/` — systemd units + `install.sh` / `update.sh`.
+- `backtest/` — data collection and simulation used to choose the parameters (2024–2026).

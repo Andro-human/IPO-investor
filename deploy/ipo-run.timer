@@ -1,10 +1,10 @@
 [Unit]
-Description=Timer: IPO bidder: bid-day decision + apply
+Description=Timer: IPO bidder closing-day decision, first pass (applies to IPOs already over the bar)
 
 [Timer]
-OnCalendar=Mon..Fri 12:30 Asia/Kolkata
+OnCalendar=Mon..Fri 15:05 Asia/Kolkata
 Persistent=true
-RandomizedDelaySec=120
+RandomizedDelaySec=20
 
 [Install]
 WantedBy=timers.target

@@ -1,8 +1,8 @@
 [Unit]
-Description=IPO bidder: bid-day decision + apply
+Description=IPO bidder: closing-day decision + apply (first pass)
 After=network-online.target
 Wants=network-online.target
-# at most 2 retries (10 min apart) per failure, so a bad day doesn't flood Telegram
+# at most 2 retries (4min apart) per failure, so a bad day doesn't flood Telegram
 StartLimitIntervalSec=1h
 StartLimitBurst=3
 
@@ -12,4 +12,4 @@ WorkingDirectory=__ROOT__
 ExecStart=__ROOT__/.venv/bin/python -m ipo_bidder run
 # retry if the network or a site was flaky (capped by StartLimit* above)
 Restart=on-failure
-RestartSec=10min
+RestartSec=4min

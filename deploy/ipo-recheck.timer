@@ -1,0 +1,9 @@
+[Unit]
+Description=Timer: IPO bidder closing-day decision, final pass (the 4 PM institutional figures)
+
+[Timer]
+OnCalendar=Mon..Fri 16:05 Asia/Kolkata
+RandomizedDelaySec=20
+
+[Install]
+WantedBy=timers.target

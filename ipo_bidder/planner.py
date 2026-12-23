@@ -1,6 +1,10 @@
-"""Scoring and the fund-aware planner (same logic as the backtest)."""
+"""Scoring and the fund-aware planner."""
 import itertools
 from datetime import date, timedelta
+
+# Average listing-day gain (%) by final institutional (QIB) subscription, main-board IPOs 2024-2026
+# (backtest/data/ipos.json). Used only to rank IPOs against each other when the budget can't cover all of them.
+GAIN_BY_QIB = ((200, 55.0), (150, 33.0), (100, 31.0), (75, 21.0), (50, 14.0), (30, 10.0), (20, 5.0), (10, 5.0), (5, 1.0))
 
 
 def bday_add(d: date, n: int) -> date:
@@ -17,13 +21,13 @@ def chance_from_sub(retail_sub, default: float) -> float:
     return min(1.0, 1.0 / retail_sub)
 
 
-def score(gmp_pct: float, chance: float, is_today: bool, s: dict) -> float:
-    v = gmp_pct * chance
-    if gmp_pct < s["penalty_below_pct"]:
-        v *= s["penalty"]
-    if not is_today:
-        v *= s["future_discount"]
-    return v
+def expected_gain_pct(qib: float) -> float:
+    return next((g for floor, g in GAIN_BY_QIB if qib >= floor), 0.0)
+
+
+def score(qib: float, chance: float) -> float:
+    """Expected listing gain x allotment chance."""
+    return expected_gain_pct(qib) * chance
 
 
 def plan(today: date, candidates: list, locked_on, budget: float) -> list:

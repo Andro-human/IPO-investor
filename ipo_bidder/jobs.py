@@ -1,4 +1,5 @@
-"""Scheduled jobs: run (bid day), remind (mandates + allotment news), sell (listing day), iplog."""
+"""Scheduled jobs: run (closing-day decision, two passes), remind (mandate reminders + phone ring), allotment,
+sell (listing day), snapshot (subscription log), iplog."""
 import logging
 from datetime import date, time, timedelta
 
@@ -6,7 +7,7 @@ import requests
 
 from .net import session
 
-from . import gmp as G
+from . import subs as S
 from .planner import bday_add, chance_from_sub, plan, score
 from .state import now_ist
 
@@ -25,6 +26,13 @@ def _rs(x) -> str:
     return f"₹{x:,.0f}"
 
 
+def _num(v):
+    try:
+        return float(str(v).rstrip("xX")) if v not in (None, "") else None
+    except ValueError:
+        return None
+
+
 def _safe(fn, *a, **kw):
     try:
         return fn(*a, **kw)
@@ -34,8 +42,8 @@ def _safe(fn, *a, **kw):
 
 
 class Context:
-    def __init__(self, cfg, upx, tg, state, live: bool):
-        self.cfg, self.upx, self.tg, self.state, self.live = cfg, upx, tg, state, live
+    def __init__(self, cfg, upx, tg, state, live: bool, caller=None):
+        self.cfg, self.upx, self.tg, self.state, self.live, self.caller = cfg, upx, tg, state, live, caller
         self.warning = None
 
     @property
@@ -43,14 +51,19 @@ class Context:
         return self.cfg["strategy"]
 
 
-# ---------------------------------------------------------------- bid day
+def _ring(ctx: Context, text: str) -> None:
+    """Phone ring for something that needs action today. A failed call must never break the job."""
+    if ctx.live and ctx.caller is not None:
+        _safe(ctx.caller.ring, text)
+
+
+# ---------------------------------------------------------------- closing day
 def build_universe(ctx: Context, today: date, horizon_days=14) -> list:
-    """Open + upcoming main-board IPOs closing within the horizon, enriched with details and market data."""
+    """Open + upcoming main-board IPOs closing within the horizon, with Upstox details and subscription figures."""
     ipos = ctx.upx.list_ipos("open", "regular") + ctx.upx.list_ipos("upcoming", "regular")  # errors propagate
     universe = [i for i in ipos if _d(i.get("bidding_end_date")) and today <= _d(i["bidding_end_date"]) <= today + timedelta(days=horizon_days)]
-    ig = _safe(G.fetch_investorgain, today)
-    iw = _safe(G.fetch_ipowatch, today)
-    subs = _safe(G.fetch_subscription, today.year) or {"_rows": []}
+    nse = (_safe(S.fetch_nse) or {}) if universe else {}
+    chit = (_safe(S.fetch_chittorgarh, today.year) or []) if universe else []
     infos = []
     for i in universe:
         d = _safe(ctx.upx.ipo_details, i["id"]) or {}
@@ -67,36 +80,18 @@ def build_universe(ctx: Context, today: date, horizon_days=14) -> list:
             "listing": _d(tl.get("listing_date")) or bday_add(close, 3),
             "daily_end_time": d.get("daily_end_time"), "status": i.get("status"), "is_today": close == today,
         }
-        info["price_src"] = "upstox"
-        if not (info["price"] and info["lot"]):
-            # Upstox fills the price band in only a day or two before opening; borrow it from the GMP sites
-            for rows in (ig or [], iw or []):
-                m, _ = G.best_match(name, [r for r in rows if not r["is_sme"]])
-                if m and m.get("price") and m.get("lot"):
-                    info["price"], info["lot"], info["price_src"] = float(m["price"]), int(m["lot"]), m["source"]
-                    break
         info["amount"] = (info["lot"] or 0) * (info["price"] or 0) * ctx.s.get("lots", 1)
         # backstop: Upstox has mislabelled upcoming SME issues as regular; a main-board lot costs ~₹15k
         info["likely_sme"] = (i.get("issue_type") or d.get("issue_type")) == "sme" or info["amount"] > 50000
-        if ig is None and iw is None:
-            info["gmp"] = {"gmp": None, "gmp_pct": None, "note": "GMP sources unreachable", "values": {}}
-        else:
-            info["gmp"] = G.gmp_for(name, info["price"], ig or [], iw or [], ctx.s["gmp_disagreement_pct"])
-        info["gmp_pct"] = info["gmp"]["gmp_pct"]
-        sub = subs.get(info["symbol"]) if info["symbol"] else None
-        if not sub:
-            sub, _ = G.best_match(name, subs.get("_rows", []))
-        info["retail_sub"] = sub["retail"] if sub else info["gmp"].get("retail_sub_iw")
-        try:
-            info["total_sub"] = float(str(i.get("total_subscription") or "").rstrip("xX")) or None
-        except ValueError:
-            info["total_sub"] = None
+        sub = S.subscription_for(info["symbol"], name, close, nse, chit)
+        info["sub"] = sub
+        info["qib_sub"] = sub["qib"] if sub else None
+        info["retail_sub"] = sub["retail"] if sub else None
+        totals = [t for t in ((sub or {}).get("total"), _num(i.get("total_subscription"))) if t is not None]
+        info["total_sub"] = max(totals) if totals else None
         basis = info["retail_sub"] if info["retail_sub"] is not None else info["total_sub"]
         info["chance"] = chance_from_sub(basis, ctx.s["default_chance"])
         infos.append(info)
-        ctx.state.append("gmp_history.jsonl", {"id": info["id"], "name": name, "symbol": info["symbol"], "close": close,
-                                               "price": info["price"], "gmp": info["gmp"]["values"], "gmp_pct": info["gmp_pct"],
-                                               "retail_sub": info["retail_sub"], "total_sub": info["total_sub"]})
     return infos
 
 
@@ -167,9 +162,15 @@ def committed_funds(ctx: Context, today: date, details_cache: dict) -> tuple:
     return applied_ids, locked
 
 
-def job_run(ctx: Context) -> str:
-    s, today, now = ctx.s, now_ist().date(), now_ist()
+def job_run(ctx: Context, recheck: bool = False) -> str:
+    """Closing-day decision on institutional (QIB) demand. Two passes a day: the first (~3:05 PM) applies to
+    everything already over the bar, leaving two hours to approve the mandate; the recheck (~4:05 PM, after
+    institutional bidding has ended) picks up IPOs that crossed the bar in the last hour."""
+    s, now = ctx.s, now_ist()
+    today = now.date()
     infos = build_universe(ctx, today)
+    if recheck and not any(x["is_today"] for x in infos):
+        return "recheck: no main-board IPO closes today"
     ctx.warning = None
     try:
         applied_ids, locked = committed_funds(ctx, today, {})
@@ -180,44 +181,41 @@ def job_run(ctx: Context) -> str:
                        "Funds and duplicates can't be checked, so NOTHING is applied today. "
                        "Apply manually if you want any of the IPOs below.")
     locked_on = lambda d: sum(a for a, rel in locked if rel >= d)  # noqa: E731
-    thr = s["threshold_pct"]
+    bar = s["qib_threshold"]
     cands = []
     for x in infos:
+        x["decision"] = None
         if x.get("likely_sme"):
             x["decision"] = "skipped: SME / lot far above main-board size"
         elif x["id"] in applied_ids or (x["symbol"] and "SYM:" + x["symbol"].upper() in applied_ids):
             x["decision"] = "already applied"
+        elif not x["is_today"]:
+            pass  # decided on its closing day, once the institutional book is in
         elif not x["price"] or not x["lot"]:
-            x["decision"] = "price band not announced yet"
-        elif x["is_today"] and x["price_src"] != "upstox":
-            x["decision"] = "Upstox has no price for it yet, apply manually if you want it"
-        elif x["gmp_pct"] is None:
-            x["decision"] = f"no GMP ({x['gmp']['note']})"
-        elif x["gmp_pct"] < thr:
-            x["decision"] = f"below threshold ({x['gmp_pct']:.1f}%)"
+            x["decision"] = "Upstox has no price for it, apply manually if you want it"
+        elif x["qib_sub"] is None:
+            x["decision"] = "no institutional (QIB) figure available, check it and apply manually if you want it"
+        elif x["qib_sub"] < bar:
+            x["decision"] = f"below the {bar:g}x bar"
         else:
-            ch = x["chance"] if x["is_today"] else s["default_chance"]
-            x["score"] = score(x["gmp_pct"], ch, x["is_today"], s)
+            x["score"] = score(x["qib_sub"], x["chance"])
             cands.append({"day": x["close"], "refund": x["refund"], "amount": x["amount"], "score": x["score"], "info": x})
-    todays = [c for c in cands if c["day"] == today]
-    picks = []
-    if todays:
-        horizon = max(c["refund"] for c in todays)
-        window = [c for c in cands if c["day"] <= horizon]
-        picks = plan(today, window, locked_on, s["budget"])
+    picks = plan(today, cands, locked_on, s["budget"])
     picked = {c["info"]["id"] for c in picks}
-    for c in todays:
+    for c in cands:
         if c["info"]["id"] not in picked:
-            c["info"]["decision"] = "skipped: budget reserved for better IPOs closing soon"
+            c["info"]["decision"] = "skipped: not enough free budget"
     too_late = now.time() > time.fromisoformat(s.get("apply_deadline", "16:30"))
-    applied = []
+    applied, failed = [], []
     for c in picks:
         x = c["info"]
         if too_late:
-            x["decision"] = "NOT applied: past apply deadline, apply manually"
+            x["decision"] = "NOT applied: past the apply deadline, apply manually"
+            failed.append(x)
             continue
         if ctx.warning:
             x["decision"] = "NOT applied: Upstox order book unreadable (see warning), apply manually"
+            failed.append(x)
             continue
         qty = x["lot"] * s.get("lots", 1)
         order_id = None
@@ -229,25 +227,39 @@ def job_run(ctx: Context) -> str:
             except Exception as e:  # noqa
                 log.exception("apply failed for %s", x["id"])
                 x["decision"] = f"APPLY FAILED: {e}"
+                failed.append(x)
                 continue
         else:
             x["decision"] = "DRY-RUN: would apply"
         ctx.state.save_application({"key": x["id"], "id": x["id"], "name": x["name"], "symbol": x["symbol"], "isin": x["isin"],
                                     "order_id": order_id, "amount": x["amount"], "qty": qty, "price": x["price"],
                                     "applied_on": today, "close": x["close"], "refund": x["refund"], "listing": x["listing"],
-                                    "allot": x["allot"], "gmp_pct": x["gmp_pct"], "retail_sub": x["retail_sub"],
+                                    "allot": x["allot"], "qib_sub": x["qib_sub"], "retail_sub": x["retail_sub"],
                                     "mode": "live" if ctx.live else "dry-run", "status": "applied"})
         applied.append(x)
-    ctx.state.append("decisions.jsonl", {"today": today, "live": ctx.live, "locked": locked_on(today),
-                                         "ipos": [{k: v for k, v in x.items() if k != "gmp"} | {"gmp": x["gmp"]["values"]} for x in infos]})
-    msg = format_run(ctx, today, now, infos, applied, locked_on(today))
-    ctx.tg.send(msg)
+    ctx.state.append("decisions.jsonl", {"today": today, "live": ctx.live, "recheck": recheck, "locked": locked_on(today),
+                                         "ipos": infos})
+    undecided = [x for x in infos if x["is_today"] and not x.get("likely_sme") and x["decision"] != "already applied"]
+    if recheck and not undecided:
+        return "recheck: nothing new, today's IPOs were handled in the first pass"
+    msg = format_run(ctx, today, now, infos, applied, locked_on(today), recheck)
+    no_data = any(str(x["decision"]).startswith(("no institutional", "Upstox has no price")) for x in undecided)
+    ctx.tg.send(msg, silent=recheck and not (applied or failed or no_data))  # a plain "still below the bar" stays quiet
+    if applied:
+        _ring(ctx, f"IPO alert. Approve the UPI request for {_names(applied)} before 5 PM.")
+    elif failed:
+        _ring(ctx, f"IPO alert. {_names(failed)} qualified but was not applied. Check Telegram and apply yourself before 5 PM.")
     return msg
 
 
-def format_run(ctx, today, now, infos, applied, locked_today) -> str:
+def _names(xs) -> str:
+    return " and ".join(x["name"].removesuffix(" IPO") for x in xs)
+
+
+def format_run(ctx, today, now, infos, applied, locked_today, recheck=False) -> str:
     s = ctx.s
-    head = f"IPO bidder · {now.strftime('%a %d %b %H:%M')} · {'LIVE' if ctx.live else 'DRY-RUN'}\n"
+    head = (f"IPO bidder · {'final check · ' if recheck else ''}{now.strftime('%a %d %b %H:%M')} · "
+            f"{'LIVE' if ctx.live else 'DRY-RUN'}\n")
     if getattr(ctx, "warning", None):
         head += f"Budget {_rs(s['budget'])} · locked: unknown"
     else:
@@ -258,20 +270,28 @@ def format_run(ctx, today, now, infos, applied, locked_today) -> str:
     if applied:
         lines.append("\nAPPLIED — approve the UPI request by 5:00 PM:" if ctx.live else "\nWOULD APPLY (dry-run):")
         for x in applied:
-            lines.append(f"• {x['name']} — GMP {x['gmp_pct']:.1f}% (₹{x['gmp']['gmp']:.0f}) · retail {_x(x['retail_sub'])} · "
-                         f"{x['lot']} sh @ ₹{x['price']:g} = {_rs(x['amount'])} · {x['decision']}")
-    others = [x for x in todays if x not in applied]
+            lines.append(f"• {x['name']} — {_subline(x, today)} · {x['lot']} sh @ ₹{x['price']:g} = {_rs(x['amount'])} · {x['decision']}")
+    earlier = [x for x in todays if x["decision"] == "already applied"]
+    if earlier:
+        lines.append("\nClosing today, already applied: " + ", ".join(x["name"] for x in earlier))
+    others = [x for x in todays if x not in applied and x not in earlier]
     if others:
         lines.append("\nClosing today, not applied:")
         for x in others:
-            lines.append(f"• {x['name']} — {_gmp(x)} · retail {_x(x['retail_sub'])} · {x['decision']}")
+            lines.append(f"• {x['name']} — {_subline(x, today)} · {x['decision']}")
+        if not recheck and now.time() < time(16, 0) and \
+                any(str(x["decision"]).startswith(("below", "no institutional")) for x in others):
+            lines.append("I'll check these again just after 4 PM, when institutional bidding has ended.")
     if not todays:
         lines.append("No main-board IPO closes today.")
     if later:
-        lines.append("\nClosing later:")
+        lines.append("\nClosing later (decided on the closing day):")
         for x in sorted(later, key=lambda x: x["close"]):
             lot = f"{_rs(x['amount'])}/lot" if x["amount"] else "price band not announced"
-            lines.append(f"• {x['name']} ({x['close'].strftime('%a %d')}) — {_gmp(x)} · {lot}")
+            sub = f" · {_subline(x, today)}" if x["sub"] else ""
+            note = f" · {x['decision']}" if x["decision"] else ""
+            lines.append(f"• {x['name']} ({x['close'].strftime('%a %d')}) — {lot}{sub}{note}")
+    lines.append(f"\nRule: apply when institutional (QIB) demand reaches {s['qib_threshold']:g}x on the closing day.")
     return "\n".join(lines)
 
 
@@ -279,14 +299,13 @@ def _x(v):
     return f"{v:.1f}x" if v is not None else "n/a"
 
 
-def _gmp(x):
-    if x["gmp_pct"] is None:
-        vals = x["gmp"].get("values") or {}
-        if vals and not x["price"]:
-            return f"GMP ₹{min(vals.values()):g} (no price yet for %)"
-        return f"GMP n/a ({x['gmp']['note']})" if x["gmp"].get("note") else "GMP n/a"
-    note = f" ({x['gmp']['note']})" if x["gmp"].get("note") else ""
-    return f"GMP {x['gmp_pct']:.1f}%{note}"
+def _subline(x, today) -> str:
+    sub = x.get("sub")
+    if not sub:
+        return "subscription figures n/a" + (f" (total {_x(x['total_sub'])} per Upstox)" if x.get("total_sub") is not None else "")
+    t = sub.get("as_on")
+    when = "" if not t else f" (as of {t.strftime('%-I:%M %p') if t.date() == today else t.strftime('%d %b %-I:%M %p')})"
+    return f"QIB {_x(sub['qib'])} · retail {_x(sub['retail'])} · total {_x(sub['total'])}{when}"
 
 
 # ---------------------------------------------------------------- reminders
@@ -360,38 +379,87 @@ def job_allotment(ctx: Context) -> str:
 
 
 def job_remind(ctx: Context) -> str:
+    """Every 10 minutes from 3:15 to 4:55 PM. While one of our applications still shows an unapproved mandate:
+    a Telegram reminder plus a phone ring. Confirms each approval once, then goes quiet. Calls Upstox only
+    while something is waiting."""
     today = now_ist().date()
-    orders = ctx.upx.ipo_orders()  # errors propagate -> crash alert on Telegram
-    pending = [o for o in orders if o.get("status") == "awaiting_mandate" and o.get("payment_status") != "mandate_accepted"]
+    notified = ctx.state.read("notified.json", {})
+    waiting = [a for a in ctx.state.applications().values()
+               if a.get("mode") == "live" and a.get("order_id") and f"{a['order_id']}:mandate" not in notified
+               and _d(a.get("close")) and _d(a["close"]) >= today]
+    if not waiting:
+        return "no mandate waiting"
+    orders = {o.get("order_id"): o for o in ctx.upx.ipo_orders()}  # errors propagate -> crash alert on Telegram
+    pending, approved, seen = [], [], len(notified)
+    for a in waiting:
+        o = orders.get(a["order_id"])
+        if o is None:
+            log.warning("order %s (%s) is not in Upstox's list; not reminding", a["order_id"], a.get("symbol"))
+            continue
+        key = f"{a['order_id']}:mandate"
+        amt = float(o.get("upi_amount_blocked") or 0) or sum(float(b.get("amount") or 0) for b in o.get("bids") or [])
+        if o.get("status") in DEAD:
+            notified[key] = f"{today} (application cancelled)"
+        elif o.get("payment_status") == "mandate_accepted":
+            notified[key] = str(today)
+            approved.append(f"• ✓ {a.get('name') or a.get('symbol')} — {_rs(amt or a['amount'])} blocked · order {a['order_id']}")
+        else:
+            odd = "" if o.get("status") == "awaiting_mandate" else f" · Upstox status: {o.get('status')}"
+            pending.append((a, f"• {a.get('name') or a.get('symbol')} — {_rs(amt or a['amount'])} · order {a['order_id']}{odd}"))
+    if len(notified) != seen:
+        ctx.state.write("notified.json", notified)
     lines = []
     if pending:
-        lines.append("REMINDER — UPI mandates still not approved (deadline 5:00 PM on the closing day):")
-        for o in pending:
-            amt = sum(float(b.get("amount") or 0) for b in o.get("bids") or [])
-            lines.append(f"• {o.get('symbol') or o.get('id')} — {_rs(amt)} · order {o.get('order_id')}")
-    notified = ctx.state.read("notified.json", {})
-    # mandate approvals, confirmed once per application
-    approved = []
-    for o in orders:
-        key = f"{o.get('order_id')}:mandate"
-        if o.get("payment_status") == "mandate_accepted" and o.get("status") not in DEAD \
-                and allotment_state(o) is None and key not in notified:
-            notified[key] = str(today)
-            amt = float(o.get("upi_amount_blocked") or 0) or sum(float(b.get("amount") or 0) for b in o.get("bids") or [])
-            approved.append(f"• ✓ {o.get('symbol') or o.get('id')} — {_rs(amt)} blocked · order {o.get('order_id')}")
+        last_day = min(_d(a["close"]) for a, _ in pending)
+        when = "today" if last_day == today else last_day.strftime("%a %d %b")
+        lines.append(f"REMINDER — approve the UPI request in your UPI app (deadline 5:00 PM {when}):")
+        lines.extend(line for _, line in pending)
     if approved:
         lines.append(("\n" if lines else "") + "Mandate approved:")
         lines.extend(approved)
-    news = allotment_news(ctx, orders, notified, today)
-    if news:
-        lines.append("\nAllotment results:" if lines else "Allotment results:")
-        lines.extend(news)
-    if approved or news:
-        ctx.state.write("notified.json", notified)
     msg = "\n".join(lines)
     if msg:
         ctx.tg.send(msg)
-    return msg or "nothing to remind"
+    if pending:
+        _ring(ctx, f"IPO alert. The UPI request for {_names([a for a, _ in pending])} is still not approved. "
+                   "Approve it before 5 PM.")
+    return msg or "no mandate waiting"
+
+
+# ---------------------------------------------------------------- subscription log
+def job_snapshot(ctx: Context) -> str:
+    """Logs each closing-day IPO's subscription figures through the day into state/sub_history.jsonl, from both
+    sources, so the bars for the 3 PM and 4 PM passes can be tuned on real intraday numbers (no public history
+    of these exists). No Upstox, no Telegram, and after the first check nothing at all on days without a closing."""
+    today = now_ist().date()
+    day = ctx.state.read("snapshot_day.json", {})
+    if day.get("date") == str(today) and not day.get("closing"):
+        return "no main-board IPO closes today"
+    nse = _safe(S.fetch_nse)
+    chit = _safe(S.fetch_chittorgarh, today.year) or []
+    if nse is None and not chit:
+        return "subscription sources unreachable"
+    rows = {}
+    for r in (nse or {}).values():
+        if r["close_date"] == today:
+            rows[r["symbol"]] = {"symbol": r["symbol"], "name": r["name"], "nse": {k: r[k] for k in S.FIELDS}}
+    for r in chit:
+        if r["close_date"] != today:
+            continue
+        hit = rows.get(r["symbol"]) if r["symbol"] else None
+        if hit is None:
+            hit, _ = S.best_match(r["name"], list(rows.values()))
+        if hit is None:
+            hit = rows.setdefault("name:" + r["name"], {"symbol": r["symbol"], "name": r["name"]})
+        hit["chittorgarh"] = {k: r[k] for k in S.FIELDS}
+    ctx.state.write("snapshot_day.json", {"date": str(today), "closing": sorted(v["name"] for v in rows.values())})
+    for v in rows.values():
+        ctx.state.append("sub_history.jsonl", v)
+    if not rows:
+        return "no main-board IPO closes today"
+    return "logged: " + "; ".join(
+        f"{v['name']} QIB {_x(max((v[k]['qib'] for k in ('nse', 'chittorgarh') if k in v and v[k]['qib'] is not None), default=None))}"
+        for v in rows.values())
 
 
 # ---------------------------------------------------------------- listing day

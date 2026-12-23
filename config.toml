@@ -6,13 +6,9 @@ state_dir = "state"       # relative to the project root
 
 [strategy]
 budget = 105000           # rupees you keep in the UPI-linked bank account for IPOs
-threshold_pct = 12.0      # apply automatically if GMP% >= this
-penalty_below_pct = 15.0  # GMP below this gets its ranking score multiplied by `penalty`
-penalty = 0.6
-future_discount = 0.85    # ranking score multiplier for IPOs not closing today (lookahead)
-default_chance = 0.20     # assumed allotment chance when no subscription data is available
+qib_threshold = 30.0      # apply when institutional (QIB) subscription on the closing day is at least this many times
+default_chance = 0.20     # assumed allotment chance when no retail subscription figure is available
 lots = 1                  # lots per application (SEBI retail lottery: 1 lot is the efficient choice)
-gmp_disagreement_pct = 10.0   # if the two GMP sites differ by more than this many % points, skip and alert
 apply_deadline = "16:30"  # never place a bid after this time (IST); UPI mandates must be approved by 17:00
 
 [sell]

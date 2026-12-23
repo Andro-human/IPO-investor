@@ -1,0 +1,12 @@
+[Unit]
+Description=Timer: IPO bidder subscription log (closing days only: hourly in the morning, every 15 min from 1 PM, final at 7:45 PM)
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 10..12:05:00 Asia/Kolkata
+OnCalendar=Mon..Fri *-*-* 13..16:05/15:00 Asia/Kolkata
+OnCalendar=Mon..Fri *-*-* 17:05:00 Asia/Kolkata
+OnCalendar=Mon..Fri *-*-* 19:45:00 Asia/Kolkata
+RandomizedDelaySec=20
+
+[Install]
+WantedBy=timers.target

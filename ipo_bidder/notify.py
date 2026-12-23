@@ -1,5 +1,6 @@
-"""Telegram notifications."""
+"""Telegram notifications, and the phone ring for days that need action."""
 import logging
+import re
 
 import requests
 
@@ -59,3 +60,44 @@ def _chunks(text: str, n: int):
         cut = cut if cut > n // 2 else n
         yield text[:cut]
         text = text[cut:].lstrip("\n")
+
+
+class Caller:
+    """Rings the phone as a Telegram voice call through CallMeBot, a free third-party service.
+
+    One-time setup by the person being called: send /start to @CallMeBot_txtbot in Telegram, and allow calls
+    under Settings > Privacy and Security > Calls. CALLMEBOT_USER in .env is their @username (or +91 number).
+    Free calls ring for up to 30 seconds and go through a shared queue, so a ring is a nudge, not a guarantee:
+    the Telegram message always goes out as well.
+    """
+    URL = "https://api.callmebot.com/start.php"
+
+    def __init__(self, user: str):
+        self.user = (user or "").strip()
+        self.last = ""  # what CallMeBot answered last time, for `ring-test`
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.user)
+
+    def ring(self, text: str) -> bool:
+        if not self.enabled:
+            log.info("ring not set up (CALLMEBOT_USER is empty); would have said: %s", text)
+            return False
+        try:
+            # plain requests, not the retrying session: a retry would place a second call
+            r = requests.get(self.URL, params={"user": self.user, "text": text[:250], "rpt": 2, "cc": "no"},
+                             timeout=(15, 90))
+        except requests.Timeout:
+            self.last = "no answer from CallMeBot within 90 s (the call may still have rung)"
+            log.warning("callmebot: %s", self.last)
+            return False
+        except requests.RequestException as e:
+            self.last = redact(str(e), self.user)
+            log.error("callmebot call failed: %s", self.last)
+            return False
+        body = re.sub(r"<script.*?</script>|<style.*?</style>", " ", r.text, flags=re.S)
+        self.last = redact(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", body)).strip()[:300], self.user)
+        ok = r.status_code == 200 and not re.search(r"\berror\b", self.last, re.I)
+        log.log(logging.INFO if ok else logging.ERROR, "callmebot: http %s %s", r.status_code, self.last)
+        return ok

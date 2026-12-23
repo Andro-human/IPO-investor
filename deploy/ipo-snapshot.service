@@ -1,0 +1,9 @@
+[Unit]
+Description=IPO bidder: log closing-day subscription figures
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=__ROOT__
+ExecStart=__ROOT__/.venv/bin/python -m ipo_bidder snapshot

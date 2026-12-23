@@ -5,18 +5,23 @@
 - Read failures (request sent, no/garbled response) are retried only for idempotent methods (GET, DELETE…),
   never for POST, because a bid or sell order may already have been placed.
 - HTTP error statuses are not retried; callers see them as usual.
-Waits between attempts: 5, 10, 20, 40 s (about 75 s total).
+Waits between attempts on the shared session: 5, 10, 20, 40 s (about 75 s total).
 """
 import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-_retry = Retry(total=None, connect=4, read=2, status=0, other=0, redirect=5, backoff_factor=5,
-               raise_on_status=False)
-session = requests.Session()
-_adapter = HTTPAdapter(max_retries=_retry)
-session.mount("https://", _adapter)
-session.mount("http://", _adapter)
+
+def new_session(connect: int = 4, read: int = 2, backoff: float = 5) -> requests.Session:
+    s = requests.Session()
+    adapter = HTTPAdapter(max_retries=Retry(total=None, connect=connect, read=read, status=0, other=0, redirect=5,
+                                            backoff_factor=backoff, raise_on_status=False))
+    s.mount("https://", adapter)
+    s.mount("http://", adapter)
+    return s
+
+
+session = new_session()
 
 
 def redact(text: str, *secrets: str) -> str:
